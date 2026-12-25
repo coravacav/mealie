@@ -32,6 +32,7 @@ def upgrade():
         sa.Column("status", sa.String(), nullable=False),
         sa.Column("reason", sa.String(), nullable=True),
         sa.Column("message", sa.String(), nullable=True),
+        sa.Column("missing_providers", sa.String(), nullable=True),
         sa.Column("attempts", sa.Integer(), nullable=False),
         sa.Column("waits", sa.Integer(), nullable=False),
         sa.Column("next_attempt_at", mealie.db.migration_types.NaiveDateTime(), nullable=False),

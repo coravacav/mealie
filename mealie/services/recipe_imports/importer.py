@@ -82,8 +82,10 @@ class InboxScraper(recipe_scraper.RecipeScraper):
         self.ai = OpenAIService(repos)
         self.problems: list[Exception] = []
         self.source_was_read = False
-        self.needs_audio_provider = False
+        self.is_video = False
+        self.videos_read: set[str] = set()
         self.provider_is_down = False
+        self.answered: set[UUID4] = set()
         self.stopped_in_ai = False
         """Whether an AI strategy was running when the import was cancelled"""
 
@@ -95,14 +97,7 @@ class InboxScraper(recipe_scraper.RecipeScraper):
 
         class Watched(strategy):  # type: ignore[misc, valid-type]
             def can_scrape(self) -> bool:
-                if self.uses_ai and (scraper.needs_audio_provider or scraper.provider_is_down):
-                    return False
-                if super().can_scrape():
-                    return True
-
-                if issubclass(strategy, RecipeScraperOpenAITranscription):
-                    scraper.needs_audio_provider = scraper.is_video_without_provider(self.resource_url)
-                return False
+                return not (self.uses_ai and scraper.provider_is_down) and super().can_scrape()
 
             async def parse(self, on_progress: Progress | None = None) -> Scraped | tuple[None, None]:
                 try:
@@ -121,6 +116,8 @@ class InboxScraper(recipe_scraper.RecipeScraper):
                     return None, None
                 return result
 
+        if issubclass(strategy, RecipeScraperOpenAITranscription):
+            return self._watch_video(Watched)
         if not issubclass(strategy, RecipeScraperOpenAI):
             return Watched
 
@@ -132,14 +129,44 @@ class InboxScraper(recipe_scraper.RecipeScraper):
 
         return WatchedWorkflow
 
+    def _watch_video(self, watched: type[Any]) -> type[ABCScraperStrategy]:
+        scraper = self
+
+        class WatchedVideo(watched):
+            def can_scrape(self) -> bool:
+                scraper.is_video = scraper.is_video or transcription.is_video_url(self.resource_url)
+                # a page that is fetched again through FlareSolverr still has the same video
+                return self.resource_url not in scraper.videos_read and super().can_scrape()
+
+            def build_ai_service(self) -> OpenAIService:
+                self.ai = _VideoAIService(self.repos)
+                return self.ai
+
+            async def parse(self, on_progress: Progress | None = None) -> Scraped | tuple[None, None]:
+                scraper.videos_read.add(self.resource_url)
+                result = await super().parse(on_progress)
+                if self.ai.image_provider_is_down:
+                    scraper.provider_is_down = True
+                    raise problems.ai_unreachable()
+                return result
+
+        return WatchedVideo
+
     def report(self, problem: Exception) -> None:
         self.problems.append(problem)
         if problems.is_provider_down(problem):
             self.provider_is_down = True
 
-    def is_video_without_provider(self, url: str) -> bool:
+    @property
+    def missing_providers(self) -> list[str]:
+        """The settings are from before the video was read, so a provider that was added since counts as new."""
         settings = self.ai.provider_settings
-        return not (settings and settings.audio_provider_enabled) and transcription.is_video_url(url)
+        providers = {
+            "default": settings and settings.default_provider_id,
+            "audio": settings and settings.audio_provider_id,
+            "image": settings and settings.image_provider_id,
+        }
+        return [name for name, provider_id in providers.items() if not provider_id]
 
     async def check_before_ai(self, url: str) -> None:
         """
@@ -159,11 +186,19 @@ class InboxScraper(recipe_scraper.RecipeScraper):
             raise problems.ai_unreachable()
 
     async def providers_answer(self, url: str) -> bool:
+        """Asks each provider that the URL needs, except those that already answered during this import."""
         providers = [self.ai.default_provider]
-        if self.ai.audio_provider != self.ai.default_provider and transcription.is_video_url(url):
-            providers.append(self.ai.audio_provider)
+        if transcription.is_video_url(url):
+            providers += [self.ai.audio_provider, self.ai.image_provider]
 
-        return all([await problems.provider_answers(self.ai, provider) for provider in providers])
+        for provider in providers:
+            if provider is None or provider.id in self.answered:
+                continue
+            if not await problems.provider_answers(self.ai, provider):
+                return False
+            self.answered.add(provider.id)
+
+        return True
 
     # ================================================================
     # Steps of the scraper
@@ -210,15 +245,20 @@ class InboxScraper(recipe_scraper.RecipeScraper):
         return draft, extras
 
     def explain(self) -> problems.ImportStoppedError:
-        if self.needs_audio_provider:
-            return problems.ai_not_configured()
+        missing = self.missing_providers if self.is_video else []
+        if "default" in missing:
+            return problems.ai_not_configured(missing)
         if self.provider_is_down:
             return problems.ai_unreachable()
         if not self.source_was_read or any(problems.is_blocked_address(p) for p in self.problems):
             return problems.site_unreachable()
 
         failure = next((p for p in self.problems if not isinstance(p, NoRecipeDataError)), None)
-        return problems.other_error(failure) if failure else problems.no_recipe()
+        if failure:
+            return problems.other_error(failure)
+
+        # what no provider could read may hold the recipe
+        return problems.ai_not_configured(missing) if missing else problems.no_recipe()
 
 
 class _WatchedOpenAIService(OpenAIService):
@@ -234,6 +274,26 @@ class _WatchedOpenAIService(OpenAIService):
         except Exception as e:
             self._scraper.report(e)
             raise
+
+
+class _VideoAIService(OpenAIService):
+    """A video can be imported without its on-screen text, so a failure to read that is only visible here."""
+
+    image_provider_is_down = False
+
+    async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+        is_media_request = bool(kwargs.get("attachments"))
+        try:
+            response = await super().get_response(*args, **kwargs)
+        except Exception as e:
+            if is_media_request:
+                self.image_provider_is_down = problems.is_provider_down(e)
+            raise
+
+        # frames that the provider refused together can still be read one by one
+        if is_media_request:
+            self.image_provider_is_down = False
+        return response
 
 
 class RecipeImporter:
@@ -280,6 +340,7 @@ class RecipeImporter:
             except TimeoutError as e:
                 if not limit.expired():
                     raise
+                scraper.answered.clear()
                 if scraper.stopped_in_ai and not await scraper.providers_answer(self.claim.url):
                     raise problems.ai_unreachable() from e
                 raise problems.timed_out() from e

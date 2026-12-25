@@ -447,11 +447,14 @@ class RecipeScraperOpenAITranscription(ABCScraperStrategy):
     async def get_html(self, url: str) -> str:
         return self.raw_html or ""  # we don't use HTML with this scraper since we use ytdlp
 
+    def build_ai_service(self) -> OpenAIService:
+        return OpenAIService(self.repos)
+
     async def parse(
         self,
         on_progress: Callable[[str], Awaitable[None]] | None = None,
     ) -> tuple[RecipeDraft, ScrapedExtras] | tuple[None, None]:
-        openai_service = OpenAIService(self.repos)
+        openai_service = self.build_ai_service()
 
         async def report_progress(key: str) -> None:
             if on_progress:

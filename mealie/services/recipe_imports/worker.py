@@ -32,7 +32,7 @@ ABANDONED_AFTER = timedelta(seconds=90)
 STOP_TIMEOUT = 10
 
 NOT_CONFIGURED_DELAY = timedelta(seconds=30)
-"""The import is not due at all without a provider. This keeps a half-configured one from causing a busy loop."""
+"""The import is not due at all until a missing provider is added. This is only the shortest wait."""
 
 
 def _backoff(base: timedelta, count: int, longest: timedelta) -> timedelta:
@@ -238,7 +238,9 @@ class RecipeImportWorker:
         def store(repo: RepositoryRecipeImports) -> bool:
             match problem.reason:
                 case RecipeImportReason.ai_not_configured:
-                    return repo.wait_for_ai(claim, problem.reason, message, NOT_CONFIGURED_DELAY)
+                    return repo.wait_for_ai(
+                        claim, problem.reason, message, NOT_CONFIGURED_DELAY, problem.missing_providers
+                    )
                 case RecipeImportReason.ai_unreachable:
                     return repo.wait_for_ai(claim, problem.reason, message, unreachable_delay(claim.waits))
                 case RecipeImportReason.no_recipe:

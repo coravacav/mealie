@@ -1,6 +1,6 @@
 """Why an import stopped, and how to tell the possible causes apart."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 
 from mealie.core import exceptions
 from mealie.pkgs import safehttp
@@ -18,14 +18,19 @@ NOT_ANSWERING_STATUSES = frozenset({502, 503, 504, *range(520, 528), 530})
 class ImportStoppedError(Exception):
     """An import ended without a recipe. The message is a translation key."""
 
-    def __init__(self, reason: RecipeImportReason, message_key: str) -> None:
+    def __init__(self, reason: RecipeImportReason, message_key: str, *, missing_providers: Sequence[str] = ()) -> None:
         self.reason = reason
         self.message_key = message_key
+        self.missing_providers = missing_providers
         super().__init__(f"{reason}: {message_key}")
 
 
-def ai_not_configured() -> ImportStoppedError:
-    return ImportStoppedError(RecipeImportReason.ai_not_configured, "recipe.import-inbox.ai-not-configured")
+def ai_not_configured(missing_providers: Sequence[str]) -> ImportStoppedError:
+    """For a video that nothing could read, or that was read only as far as the group's providers allow."""
+    key = "ai-not-configured" if "default" in missing_providers else "video-partly-read"
+    return ImportStoppedError(
+        RecipeImportReason.ai_not_configured, f"recipe.import-inbox.{key}", missing_providers=missing_providers
+    )
 
 
 def ai_unreachable() -> ImportStoppedError:

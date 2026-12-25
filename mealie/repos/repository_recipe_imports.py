@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -17,6 +18,12 @@ from .repository_generic import HouseholdRepositoryGeneric
 
 CLAIM_LOCK_KEY = 0x6D65616C6965
 """Postgres advisory lock that makes claims run one at a time, so the limit on running imports is exact"""
+
+AI_PROVIDER_COLUMNS = {
+    "default": AIProviderSettings.default_provider_id,
+    "audio": AIProviderSettings.audio_provider_id,
+    "image": AIProviderSettings.image_provider_id,
+}
 
 
 @dataclass(frozen=True)
@@ -106,10 +113,15 @@ class RepositoryRecipeImports(HouseholdRepositoryGeneric[RecipeImportOut, Recipe
 
     @staticmethod
     def _is_due() -> sa.ColumnElement[bool]:
-        has_audio_provider = sa.exists().where(
+        has_new_provider = sa.exists().where(
             AIProviderSettings.group_id == RecipeImport.group_id,
             AIProviderSettings.default_provider_id.is_not(None),
-            AIProviderSettings.audio_provider_id.is_not(None),
+            sa.or_(
+                *(
+                    sa.and_(RecipeImport.missing_providers.contains(name), column.is_not(None))
+                    for name, column in AI_PROVIDER_COLUMNS.items()
+                )
+            ),
         )
         return sa.and_(
             RecipeImport.status == RecipeImportStatus.waiting,
@@ -117,7 +129,7 @@ class RepositoryRecipeImports(HouseholdRepositoryGeneric[RecipeImportOut, Recipe
             sa.or_(
                 RecipeImport.reason.is_(None),
                 RecipeImport.reason != RecipeImportReason.ai_not_configured,
-                has_audio_provider,
+                has_new_provider,
             ),
         )
 
@@ -216,13 +228,21 @@ class RepositoryRecipeImports(HouseholdRepositoryGeneric[RecipeImportOut, Recipe
             next_attempt_at=get_utc_now() + delay,
         )
 
-    def wait_for_ai(self, claim: ClaimedImport, reason: RecipeImportReason, message: str, delay: timedelta) -> bool:
+    def wait_for_ai(
+        self,
+        claim: ClaimedImport,
+        reason: RecipeImportReason,
+        message: str,
+        delay: timedelta,
+        missing_providers: Iterable[str] = (),
+    ) -> bool:
         """Puts an import back without counting the try as an attempt."""
         return self._let_go(
             claim,
             RecipeImportStatus.waiting,
             reason=reason,
             message=message,
+            missing_providers=",".join(missing_providers) or None,
             waits=claim.waits + 1 if reason == RecipeImportReason.ai_unreachable else 0,
             next_attempt_at=get_utc_now() + delay,
         )

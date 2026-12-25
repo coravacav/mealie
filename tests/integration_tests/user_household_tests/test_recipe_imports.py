@@ -14,6 +14,7 @@ import openai
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
+from PIL import Image
 
 import mealie.services.openai.transcription as transcription_module
 import mealie.services.recipe_imports.importer as importer_module
@@ -31,6 +32,7 @@ from mealie.repos.repository_recipe_imports import ClaimedImport, RepositoryReci
 from mealie.schema.group.ai_providers import AIProviderCreate, AIProviderSettingsUpdate
 from mealie.schema.household.recipe_import import RecipeImportCreate
 from mealie.schema.openai.compiled_source import OpenAICompiledSource
+from mealie.schema.openai.general import OpenAIText
 from mealie.schema.openai.recipe import OpenAIRecipe, OpenAIRecipeIngredient, OpenAIRecipeInstruction
 from mealie.schema.recipe.recipe import RecipeDraft
 from mealie.services.event_bus_service.event_bus_service import EventBusService
@@ -95,23 +97,34 @@ def pages(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return web
 
 
-def set_providers(user: TestUser, provider_id: UUID | None, *, audio: bool = True, enrich: bool = False) -> None:
+def set_providers(
+    user: TestUser,
+    provider_id: UUID | None,
+    *,
+    audio: bool = True,
+    image: bool = False,
+    audio_id: UUID | None = None,
+    image_id: UUID | None = None,
+    enrich: bool = False,
+) -> None:
+    """The default provider also reads audio and images, as far as `audio` and `image` say, or others do."""
     user.repos.group_ai_provider_settings.update(
         user.repos.group_id,
         AIProviderSettingsUpdate(
             default_provider_id=provider_id,
-            audio_provider_id=provider_id if audio else None,
-            image_provider_id=None,
+            audio_provider_id=audio_id or (provider_id if audio else None),
+            image_provider_id=image_id or (provider_id if image else None),
             enrich_non_ai_imports=enrich,
         ),
     )
 
 
-def add_provider(user: TestUser, **kwargs) -> None:
+def add_provider(user: TestUser, **kwargs) -> UUID:
     provider = user.repos.group_ai_providers.create(
         AIProviderCreate(name=random_string(), model="test-model", api_key="test-key")
     )
     set_providers(user, provider.id, **kwargs)
+    return provider.id
 
 
 def mock_provider(monkeypatch: pytest.MonkeyPatch, answer: Callable[[httpx2.Request], httpx2.Response]) -> list[str]:
@@ -119,14 +132,14 @@ def mock_provider(monkeypatch: pytest.MonkeyPatch, answer: Callable[[httpx2.Requ
     requests: list[str] = []
 
     def handle(request: httpx2.Request) -> httpx2.Response:
-        requests.append(request.url.path)
+        requests.append(f"{request.url.host}{request.url.path}")
         return answer(request)
 
     monkeypatch.setattr(
         OpenAIService,
         "get_client",
-        lambda *_: openai.AsyncOpenAI(
-            base_url="https://ai.example.com/v1",
+        lambda _, provider: openai.AsyncOpenAI(
+            base_url=f"https://{provider.id}.example.com/v1",
             api_key="key",
             max_retries=0,
             http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
@@ -166,6 +179,12 @@ def models_work_but(status: int) -> Callable[[httpx2.Request], httpx2.Response]:
     return answer
 
 
+def chat_answer(content: str) -> httpx2.Response:
+    choice = {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}
+    body = {"id": "1", "object": "chat.completion", "created": 1, "model": "test-model", "choices": [choice]}
+    return httpx2.Response(200, json=body)
+
+
 PROVIDER_IS_DOWN = [
     provider_is_off,
     provider_hangs,
@@ -177,17 +196,28 @@ PROVIDER_IS_DOWN = [
 
 @pytest.fixture()
 def downloads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The videos that were downloaded. Each has speech, and a picture with two frames worth reading."""
     urls: list[str] = []
 
-    def download_video(url: str, temp_path: Path) -> dict:
+    def select_frames(_: Path, dest: Path) -> list[Path]:
+        frames = [dest / "frame-01.jpg", dest / "frame-02.jpg"]
+        for frame in frames:
+            Image.new("RGB", (8, 8)).save(frame)
+        return frames
+
+    monkeypatch.setattr(transcription_module, "select_frames", select_frames)
+
+    def download_video(url: str, temp_path: Path, *, with_audio: bool, with_picture: bool) -> dict:
         urls.append(url)
-        audio = temp_path / "mealie.mp3"
-        audio.write_bytes(b"audio")
+        audio, video = temp_path / "mealie.mp3", temp_path / "mealie.mp4"
+        if with_audio:
+            audio.write_bytes(b"audio")
         return {
             "audio": audio,
+            "video": video if with_picture else None,
             "subtitle": None,
             "title": "A video",
-            "description": "",
+            "description": "" if with_audio or with_picture else "A caption",
             "thumbnail_url": None,
             "transcription": "",
         }
@@ -205,6 +235,8 @@ def mock_ai_answers(monkeypatch: pytest.MonkeyPatch, recipe: OpenAIRecipe, conta
     async def get_response(self, prompt, message, *, response_schema, **_):
         if response_schema is OpenAICompiledSource:
             return OpenAICompiledSource(contains_recipe=contains_recipe, content="text")
+        if response_schema is OpenAIText:
+            return OpenAIText(text="On screen")
         return recipe if response_schema is OpenAIRecipe else None
 
     monkeypatch.setattr(OpenAIService, "transcribe_audio", transcribe_audio)
@@ -218,6 +250,10 @@ def ai_recipe() -> OpenAIRecipe:
         ingredients=[OpenAIRecipeIngredient(text="1 onion")],
         instructions=[OpenAIRecipeInstruction(text="Chop it")],
     )
+
+
+def empty_ai_recipe() -> OpenAIRecipe:
+    return OpenAIRecipe(name="A cat", description="It sleeps", ingredients=[], instructions=[])
 
 
 def new_url() -> str:
@@ -619,33 +655,262 @@ def test_private_address_is_never_fetched(api_client: TestClient, unique_user: T
 # AI
 
 
-def test_video_waits_until_there_is_a_provider(
+def assert_waits_for_a_provider(api_client: TestClient, user: TestUser, item_id: str, message_key: str) -> None:
+    item = read(api_client, user, item_id)
+    assert (item["status"], item["reason"], item["attempts"]) == ("waiting", "ai_not_configured", 0)
+    assert item["message"] == t(message_key)
+
+    # only a new provider makes it due, however long it waits
+    set_columns(item_id, next_attempt_at=datetime.now(UTC) - timedelta(days=1))
+    assert not run_due()
+
+
+@pytest.mark.parametrize("new_providers", [{"audio": False}, {}, {"image": True}])
+def test_video_waits_until_there_is_a_default_provider(
+    api_client: TestClient,
+    unique_user: TestUser,
+    pages: dict,
+    downloads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    new_providers: dict,
+):
+    recipe = ai_recipe()
+    mock_ai_answers(monkeypatch, recipe)
+    pages[VIDEO_URL] = TITLE_ONLY_HTML
+    item_id = share(api_client, unique_user, VIDEO_URL)["id"]
+    run_due()
+    assert_waits_for_a_provider(api_client, unique_user, item_id, "recipe.import-inbox.ai-not-configured")
+
+    # nothing can be read without a default provider
+    provider_id = add_provider(unique_user)
+    set_providers(unique_user, None, audio_id=provider_id, image_id=provider_id)
+    assert not run_due()
+    assert downloads == []
+
+    set_providers(
+        unique_user,
+        provider_id,
+        audio=new_providers.get("audio", True),
+        image=new_providers.get("image", False),
+    )
+    assert run_due()
+    item = read(api_client, unique_user, item_id)
+    assert (item["status"], item["reason"], item["message"]) == ("done", None, None)
+    assert item["recipeName"] == recipe.name
+    assert downloads == [VIDEO_URL]
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ({"audio": False, "image": False}, {"audio": True, "image": False}),
+        ({"audio": False, "image": False}, {"audio": False, "image": True}),
+        ({"audio": True, "image": False}, {"audio": True, "image": True}),
+        ({"audio": False, "image": True}, {"audio": True, "image": True}),
+    ],
+)
+def test_partly_read_video_waits_for_a_missing_provider(
+    api_client: TestClient,
+    unique_user: TestUser,
+    pages: dict,
+    downloads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    before: dict[str, bool],
+    after: dict[str, bool],
+):
+    provider_id = add_provider(unique_user, **before)
+    mock_ai_answers(monkeypatch, empty_ai_recipe(), contains_recipe=False)
+    pages[VIDEO_URL] = TITLE_ONLY_HTML
+    item_id = share(api_client, unique_user, VIDEO_URL)["id"]
+    run_due()
+    assert_waits_for_a_provider(api_client, unique_user, item_id, "recipe.import-inbox.video-partly-read")
+    assert recipe_named("A cat") == 0
+
+    # a provider that is replaced or removed is not one that was missing
+    other_id = add_provider(unique_user, **before)
+    assert not run_due()
+    set_providers(unique_user, other_id, audio=False, image=False)
+    assert not run_due()
+    assert downloads == [VIDEO_URL]
+
+    recipe = ai_recipe()
+    mock_ai_answers(monkeypatch, recipe)
+    set_providers(unique_user, provider_id, **after)
+    assert run_due()
+    item = read(api_client, unique_user, item_id)
+    assert (item["status"], item["recipeName"]) == ("done", recipe.name)
+    assert downloads == [VIDEO_URL] * 2
+
+
+def test_partly_read_video_waits_again_for_the_last_provider(
     api_client: TestClient,
     unique_user: TestUser,
     pages: dict,
     downloads: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ):
-    recipe = ai_recipe()
-    mock_ai_answers(monkeypatch, recipe)
-    add_provider(unique_user, audio=False)
+    provider_id = add_provider(unique_user, audio=False)
+    mock_ai_answers(monkeypatch, empty_ai_recipe(), contains_recipe=False)
     pages[VIDEO_URL] = TITLE_ONLY_HTML
     item_id = share(api_client, unique_user, VIDEO_URL)["id"]
     run_due()
 
-    item = read(api_client, unique_user, item_id)
-    assert (item["status"], item["reason"], item["attempts"]) == ("waiting", "ai_not_configured", 0)
-    assert item["message"] == t("recipe.import-inbox.ai-not-configured")
+    set_providers(unique_user, provider_id, audio=True)
+    run_again(item_id)
+    assert_waits_for_a_provider(api_client, unique_user, item_id, "recipe.import-inbox.video-partly-read")
+    assert len(downloads) == 2
 
-    set_columns(item_id, next_attempt_at=datetime.now(UTC))
-    assert not run_due()
-
-    add_provider(unique_user)
+    set_providers(unique_user, provider_id, audio=True, image=True)
     assert run_due()
     item = read(api_client, unique_user, item_id)
-    assert (item["status"], item["reason"], item["message"]) == ("done", None, None)
-    assert item["recipeName"] == recipe.name
+    assert (item["status"], item["reason"], item["attempts"]) == ("failed", "no_recipe", 1)
+    assert len(downloads) == 3
+
+
+def test_provider_added_during_a_try_counts_as_new(
+    api_client: TestClient,
+    unique_user: TestUser,
+    pages: dict,
+    downloads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    provider_id = add_provider(unique_user, audio=False)
+    mock_ai_answers(monkeypatch, empty_ai_recipe(), contains_recipe=False)
+    finish_waiting = RepositoryRecipeImports.wait_for_ai
+
+    def add_audio_first(*args, **kwargs):
+        set_providers(unique_user, provider_id, audio=True)
+        return finish_waiting(*args, **kwargs)
+
+    monkeypatch.setattr(RepositoryRecipeImports, "wait_for_ai", add_audio_first)
+    pages[VIDEO_URL] = TITLE_ONLY_HTML
+    item_id = share(api_client, unique_user, VIDEO_URL)["id"]
+    run_due()
+    run_again(item_id)
+    assert len(downloads) == 2
+
+
+def test_video_is_read_once_when_the_page_is_fetched_twice(
+    api_client: TestClient,
+    unique_user: TestUser,
+    pages: dict,
+    downloads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    async def solve(url: str) -> FetchResult:
+        return FetchResult(b"<html>Another page</html>", 200, url, httpx.Headers(), "utf-8")
+
+    monkeypatch.setattr(recipe_scraper_module, "fetch_via_flaresolverr", solve)
+    add_provider(unique_user, image=True)
+    mock_ai_answers(monkeypatch, empty_ai_recipe(), contains_recipe=False)
+    pages[VIDEO_URL] = TITLE_ONLY_HTML
+    item_id = share(api_client, unique_user, VIDEO_URL)["id"]
+    run_due()
+    assert read(api_client, unique_user, item_id)["reason"] == "no_recipe"
     assert downloads == [VIDEO_URL]
+
+
+@pytest.mark.parametrize("down", ["audio", "image"])
+def test_video_waits_for_each_provider_it_needs(
+    api_client: TestClient,
+    unique_user: TestUser,
+    pages: dict,
+    downloads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    down: str,
+):
+    default_id, down_id = add_provider(unique_user), add_provider(unique_user)
+    set_providers(unique_user, default_id, **{f"{down}_id": down_id})
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        return provider_is_off(request) if request.url.host.startswith(str(down_id)) else httpx2.Response(404)
+
+    mock_provider(monkeypatch, answer)
+    pages[VIDEO_URL] = TITLE_ONLY_HTML
+    item_id = share(api_client, unique_user, VIDEO_URL)["id"]
+    run_due()
+    item = read(api_client, unique_user, item_id)
+    assert (item["status"], item["reason"], item["attempts"]) == ("waiting", "ai_unreachable", 0)
+    assert downloads == []
+
+
+@pytest.mark.parametrize("down_status", [502, 503])
+def test_video_waits_when_the_image_provider_goes_down_while_it_works(
+    api_client: TestClient,
+    unique_user: TestUser,
+    pages: dict,
+    downloads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    down_status: int,
+):
+    """The video's transcript alone would give a recipe, but one without what is on screen."""
+    default_id, image_id = add_provider(unique_user), add_provider(unique_user)
+    set_providers(unique_user, default_id, image_id=image_id)
+    answer_down = models_work_but(down_status)
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host.startswith(str(image_id)):
+            return answer_down(request)
+        if request.url.path.endswith("/audio/transcriptions"):
+            return httpx2.Response(200, json={"text": "Chop an onion"})
+        return chat_answer(ai_recipe().model_dump_json())
+
+    mock_provider(monkeypatch, answer)
+    pages[VIDEO_URL] = TITLE_ONLY_HTML
+    item_id = share(api_client, unique_user, VIDEO_URL)["id"]
+    run_due()
+    item = read(api_client, unique_user, item_id)
+    assert (item["status"], item["reason"], item["attempts"]) == ("waiting", "ai_unreachable", 0)
+
+
+def test_frames_that_are_refused_together_are_read_one_by_one(
+    api_client: TestClient,
+    unique_user: TestUser,
+    pages: dict,
+    downloads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Even with a status that would otherwise mean that the provider is down."""
+    recipe = ai_recipe()
+    add_provider(unique_user, audio=False, image=True)
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        images = request.content.count(b'"image_url":{')
+        if not request.url.path.endswith("/chat/completions"):
+            return httpx2.Response(404)
+        if images > 1:
+            return httpx2.Response(502, json={"error": {"message": "No"}})
+        return chat_answer('{"text": "1 onion"}' if images else recipe.model_dump_json())
+
+    mock_provider(monkeypatch, answer)
+    pages[VIDEO_URL] = TITLE_ONLY_HTML
+    item_id = share(api_client, unique_user, VIDEO_URL)["id"]
+    run_due()
+    item = read(api_client, unique_user, item_id)
+    assert (item["status"], item["recipeName"]) == ("done", recipe.name)
+
+
+@pytest.mark.parametrize("waited_before", [False, True])
+def test_each_provider_is_probed_once(
+    api_client: TestClient,
+    unique_user: TestUser,
+    pages: dict,
+    downloads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    waited_before: bool,
+):
+    shared_id, image_id = add_provider(unique_user), add_provider(unique_user)
+    set_providers(unique_user, shared_id, image_id=image_id)
+    mock_ai_answers(monkeypatch, empty_ai_recipe(), contains_recipe=False)
+    requests = mock_provider(monkeypatch, answers_with(404))
+    pages[VIDEO_URL] = TITLE_ONLY_HTML
+    item_id = share(api_client, unique_user, VIDEO_URL)["id"]
+    if waited_before:
+        set_columns(item_id, reason="ai_unreachable")
+    run_due()
+
+    assert read(api_client, unique_user, item_id)["reason"] == "no_recipe"
+    assert sorted(requests) == sorted(f"{provider_id}.example.com/v1/models" for provider_id in (shared_id, image_id))
 
 
 def test_recipe_on_a_page_that_looks_like_a_video_needs_no_provider(
@@ -768,9 +1033,8 @@ def test_ai_that_finds_no_recipe(
     downloads: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ):
-    add_provider(unique_user)
-    empty = OpenAIRecipe(name="A cat", description="It sleeps", ingredients=[], instructions=[])
-    mock_ai_answers(monkeypatch, empty, contains_recipe=False)
+    add_provider(unique_user, image=True)
+    mock_ai_answers(monkeypatch, empty_ai_recipe(), contains_recipe=False)
     for url in (new_url(), VIDEO_URL):
         pages[url] = TITLE_ONLY_HTML
         item_id = share(api_client, unique_user, url)["id"]
@@ -783,7 +1047,7 @@ def test_ai_that_finds_no_recipe(
 def test_video_that_cannot_be_downloaded(
     api_client: TestClient, unique_user: TestUser, pages: dict, monkeypatch: pytest.MonkeyPatch
 ):
-    def fail(*_):
+    def fail(*_, **__):
         raise exceptions.VideoDownloadError("private video")
 
     add_provider(unique_user)
@@ -1088,7 +1352,7 @@ def test_stop_puts_running_imports_back(
 ):
     started, release = threading.Event(), threading.Event()
 
-    def slow_download(*_):
+    def slow_download(*_, **__):
         started.set()
         release.wait(30)
         raise exceptions.VideoDownloadError("too late")

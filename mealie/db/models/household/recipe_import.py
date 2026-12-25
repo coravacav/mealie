@@ -50,6 +50,12 @@ class RecipeImport(SqlAlchemyBase, BaseMixins):
     reason: FilterableColumn[str | None] = mapped_column(sa.String)
     message: Mapped[str | None] = mapped_column(sa.String)
 
+    missing_providers: Mapped[str | None] = mapped_column(sa.String)
+    """
+    For an import that waits with `ai_not_configured`: the AI providers that its group did not have at
+    the last try, separated by commas. It is due again once the group has one of them.
+    """
+
     attempts: FilterableColumn[int] = mapped_column(sa.Integer, nullable=False, default=0)
     """Tries that ended in a result. A try that found the AI provider down does not count."""
     waits: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
