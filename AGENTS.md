@@ -10,7 +10,8 @@ This repository is `coravacav/mealie`, a fork that one person owns and uses. Thi
 - `origin` is this fork. `upstream` is the original project. Do not push, comment, or open a pull request there unless the owner tells you to.
 - If you prepare a change for `upstream`, start the branch from `upstream/mealie-next`. Keep this section out of that branch.
 - Only `PR CI` and `Pull Request Linter` decide a merge. `Release Drafter` and `Deploy Documentation` always fail in this fork.
-- A merge does not update a live server.
+- A merge does not update the live server by itself. After a merge that changes the running app, deploy it: `docs/mealie.md` in the owner's private `swarm` repository tells you how. If the change has a database migration, make the backup from that page, and get the permission of the owner first, because an older version does not start on a newer database.
+- After a change to `docker/Dockerfile`, run `python dev/scripts/root_dockerfile.py`. The live server uses the `Dockerfile` in the root.
 - This repository is public. Do not write private hostnames or personal details in code, commits, or pull requests.
 - Put new work in new files where possible. Then updates from `upstream` merge easily.
 

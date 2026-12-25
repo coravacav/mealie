@@ -3,7 +3,9 @@
 
 # Not needed to build the image, so `git archive` leaves them out
 /.github export-ignore
+/dev/data export-ignore
 /docs export-ignore
+/frontend/template.env export-ignore
 /tests export-ignore
 # A symlink, which a source snapshot may not hold
 /CLAUDE.md export-ignore
