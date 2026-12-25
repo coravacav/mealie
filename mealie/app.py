@@ -26,6 +26,7 @@ from mealie.middleware.locale_context import LocaleContextMiddleware
 from mealie.routes import router, spa, utility_routes
 from mealie.routes.handlers import register_debug_handler
 from mealie.routes.media import media_router
+from mealie.services.recipe_imports import recipe_import_worker
 from mealie.services.scheduler import SchedulerRegistry, SchedulerService, tasks
 
 settings = get_app_settings()
@@ -98,8 +99,11 @@ async def lifespan_fn(_: FastAPI) -> AsyncGenerator[None]:
             f"({', '.join(sorted(branding.ALLOWED_IMAGE_SUFFIXES))}); falling back to the default logo"
         )
 
+    recipe_import_worker.start()
+
     yield
 
+    recipe_import_worker.stop()
     logger.info("-----SYSTEM SHUTDOWN----- \n")
 
 
