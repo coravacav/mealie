@@ -125,6 +125,8 @@ def download_video(
         "writeautomaticsub": True,
         "subtitleslangs": SUBTITLE_LANGS,
         "skip_download": not needs_media,
+        # a link that was shared from within a playlist means that one video
+        "noplaylist": True,
         "match_filter": yt_dlp.utils.match_filter_func("!is_live"),
         "progress_hooks": [_limit_download_size],
         "keepvideo": with_picture,

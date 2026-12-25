@@ -103,6 +103,12 @@ def test_download_video_omits_cookiefile_by_default(settings_stub, fake_yt_dlp, 
     assert "cookiefile" not in fake_yt_dlp.last_opts
 
 
+def test_download_video_ignores_the_playlist_of_a_video(settings_stub, fake_yt_dlp, tmp_path):
+    transcription_module.download_video("https://example.com/video?list=1", tmp_path)
+
+    assert fake_yt_dlp.last_opts["noplaylist"] is True
+
+
 def test_download_video_passes_configured_cookiefile(settings_stub, fake_yt_dlp, tmp_path):
     settings_stub.YTDLP_COOKIEFILE = "/data/cookies.txt"
 
