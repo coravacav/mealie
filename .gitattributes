@@ -1,2 +1,9 @@
 *.css linguist-detectable=false
 *.html linguist-detectable=false
+
+# Not needed to build the image, so `git archive` leaves them out
+/.github export-ignore
+/docs export-ignore
+/tests export-ignore
+# A symlink, which a source snapshot may not hold
+/CLAUDE.md export-ignore
