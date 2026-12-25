@@ -66,6 +66,14 @@ from .household_preferences import (
 )
 from .household_statistics import HouseholdStatistics
 from .invite_token import EmailInvitation, EmailInvitationResponse, InviteTokenCreate, InviteTokenOut, InviteTokenSave
+from .recipe_import import (
+    RecipeImportCreate,
+    RecipeImportOut,
+    RecipeImportPagination,
+    RecipeImportReason,
+    RecipeImportSave,
+    RecipeImportStatus,
+)
 from .webhook import WebhookCreate, WebhookOut, WebhookPagination, WebhookSave, WebhookType
 
 __all__ = [
@@ -135,4 +143,10 @@ __all__ = [
     "InviteTokenOut",
     "InviteTokenSave",
     "SetPermissions",
+    "RecipeImportCreate",
+    "RecipeImportOut",
+    "RecipeImportPagination",
+    "RecipeImportReason",
+    "RecipeImportSave",
+    "RecipeImportStatus",
 ]

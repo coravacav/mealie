@@ -49,6 +49,13 @@
             "unreadable-source": "Unable to read any content from the provided source",
             "video-download-failed": "Unable to download the video. It may be private, removed, or from an unsupported site"
         },
+        "import-inbox": {
+            "ai-not-configured": "This is a video, and Mealie has no AI provider for audio yet. The import starts once there is one",
+            "ai-unreachable": "The AI provider isn't answering. Mealie will try again",
+            "not-failed": "Only a failed import can be retried",
+            "site-unreachable": "The page couldn't be opened",
+            "timed-out": "The import took too long"
+        },
         "create-progress": {
             "creating-recipe": "Creating recipe...",
             "creating-recipe-from-transcript-with-ai": "Creating recipe from transcript with AI...",

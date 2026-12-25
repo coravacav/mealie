@@ -7,6 +7,8 @@
 
 export type GroupRecipeActionType = "link" | "post";
 export type WebhookType = "mealplan";
+export type RecipeImportStatus = "waiting" | "working" | "done" | "failed";
+export type RecipeImportReason = "ai_not_configured" | "ai_unreachable" | "site_unreachable" | "no_recipe" | "error";
 
 export interface EmailInvitation {
   email: string;
@@ -279,6 +281,33 @@ export interface InviteTokenSave {
   groupId: string;
   householdId: string;
   token: string;
+}
+export interface RecipeImportCreate {
+  url: string;
+  note?: string | null;
+}
+export interface RecipeImportOut {
+  id: string;
+  url: string;
+  note: string | null;
+  status: RecipeImportStatus;
+  reason: RecipeImportReason | null;
+  message: string | null;
+  attempts: number;
+  recipeId: string | null;
+  recipeSlug: string | null;
+  recipeName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface RecipeImportSave {
+  url: string;
+  note?: string | null;
+  groupId: string;
+  householdId: string;
+  userId: string;
+  urlHash: string;
+  locale?: string | null;
 }
 export interface SetPermissions {
   userId: string;
