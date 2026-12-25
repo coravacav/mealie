@@ -1,5 +1,19 @@
 # Mealie Development Guide for AI Agents
 
+## This Fork: Merge by Default
+
+This repository is `coravacav/mealie`, a fork that one person owns and uses. This section has priority over the rest of this file.
+
+- **Merge without a question.** When `PR CI` passes on your pull request, merge it into `mealie-next` immediately. This is the permission of the owner to commit, push, open a pull request, and merge.
+- Read `~/.local/share/swarm/agents/solo-app.md` if it exists, and obey it. It is the standard for all repositories of the owner. It also lists the changes that need a question first.
+- Use `-R coravacav/mealie` with each `gh` command. Without it, `gh` can select the original project.
+- `origin` is this fork. `upstream` is the original project. Do not push, comment, or open a pull request there unless the owner tells you to.
+- If you prepare a change for `upstream`, start the branch from `upstream/mealie-next`. Keep this section out of that branch.
+- Only `PR CI` and `Pull Request Linter` decide a merge. `Release Drafter` and `Deploy Documentation` always fail in this fork.
+- A merge does not update a live server.
+- This repository is public. Do not write private hostnames or personal details in code, commits, or pull requests.
+- Put new work in new files where possible. Then updates from `upstream` merge easily.
+
 ## Project Overview
 
 Mealie is a self-hosted recipe manager, meal planner, and shopping list application with a FastAPI backend (Python 3.14) and Nuxt 4 frontend (Vue 3 + TypeScript). It uses SQLAlchemy ORM with support for SQLite and PostgreSQL databases.
