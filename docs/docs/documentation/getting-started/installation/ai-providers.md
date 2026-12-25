@@ -11,8 +11,8 @@ To set up AI providers, visit your group settings.
 [Group Settings Demo](https://demo.mealie.io/group){ .md-button .md-button--primary }
 
 - To enable AI features at all, you *must* set a default provider (e.g. `gpt-5`)
-- To enable image recognition features, such as creating a recipe from an image, configure a provider capable of image recognition (e.g. `gpt-5`)
-- To enable audio transcription features, such as importing a recipe from a video, configure a provider capable of audio transcriptions (e.g. `whisper-1`)
+- To enable image recognition features, such as creating a recipe from an image or reading the on-screen text in a video, configure a provider capable of image recognition (e.g. `gpt-5`)
+- To enable audio transcription features, such as importing a recipe from what is said in a video, configure a provider capable of audio transcriptions (e.g. `whisper-1`)
 
 For most users, choosing an OpenAI model (such as `gpt-5`) and supplying the OpenAI API key is all you need to do. Note that while OpenAI has a free tier, it's not sufficiently capable for Mealie (or most other production use cases). For more information, check out [OpenAI's rate limits](https://platform.openai.com/docs/guides/rate-limits). If you deposit $5 into your OpenAI account, you will be permanently bumped up to Tier 1, which is sufficient for Mealie. Cost per-request is dependant on many factors, but Mealie tries to keep token counts conservative.
 
@@ -31,13 +31,27 @@ While Mealie has prompts for each AI task, you can customize them with your own 
 
 The **Import with AI** page, found under *Create ➞ Import with AI*, creates a recipe from any combination of:
 
-- **A URL.** Mealie fetches the page and reads the recipe from it. Give it a link to a video (e.g. YouTube or Instagram) and the video is transcribed instead, provided you've configured an audio provider. The URL is always saved as the recipe's source.
+- **A URL.** Mealie fetches the page and reads the recipe from it. Give it a link to a video (e.g. YouTube, Instagram, or TikTok) and Mealie reads the video instead. See [Videos](#videos) below. The URL is always saved as the recipe's source.
 - **Content.** Paste a recipe as plain text, or paste raw HTML or a [schema.org Recipe](https://schema.org/Recipe) JSON object. This is useful when a site blocks Mealie from reading it directly. It's also where you write notes about a recipe you're importing from somewhere else.
 - **Images.** Upload one or more photos of a recipe, hand-written or typed. Multiple photos are treated as pages of a single recipe, and the first one becomes the recipe's image. This requires an image provider.
 
 Every source you provide is read, and the results are combined into one description of the recipe. Content you paste alongside a URL, a video, or photos adds to them rather than replacing them, so a page that only partly loaded can be topped up by hand. Where your own content disagrees with the other sources it wins, so it doubles as a place for notes: what to name the recipe, a correction to an ingredient, a step the video skipped over. If content is the only thing you provide, it's simply the recipe's source material.
 
 You can also optionally have the recipe translated into your own language.
+
+### Videos
+
+Mealie combines everything it can read from a video into one recipe:
+
+- **The caption** (the video's description). This only needs a default provider.
+- **What is said.** Mealie uses the video's subtitles if it has any. Otherwise your audio provider transcribes the speech.
+- **On-screen text**, such as ingredients and amounts. This requires an image provider.
+
+Amounts come from the caption or the on-screen text first, and the method comes from the speech first. If they disagree, Mealie adds a note to the recipe. A video without speech can still be imported if its caption or on-screen text holds the recipe. If nothing in the video holds a recipe, the import fails.
+
+To read on-screen text, Mealie picks up to 24 still frames, and favors those where new text appears. It sends them to your image provider four at a time, or one at a time if the provider rejects several images in one request. This adds up to six requests to an import, or up to 25 if they are sent one at a time. If you'd rather not send video frames, don't set an image provider.
+
+Some limits keep imports manageable: Mealie looks for on-screen text in the first 15 minutes of a video, doesn't download files larger than 500 MB, and doesn't import live streams.
 
 ### Organizers
 
@@ -49,7 +63,7 @@ Mealie only assigns an organizer that the recipe itself refers to. It won't gues
 
 ### Which provider is used
 
-Reading the source material is the only step that needs to understand images or audio, so that's the only step that uses your image or audio provider. Turning what it read into a recipe, and working out its organizers, always use your default provider.
+Reading the source material is the only step that needs to understand images or audio, so that's the only step that uses your image or audio provider. Turning what it read into a recipe, and working out its organizers, always use your default provider. A video can use all three.
 
 This means an import with photos attached is read by your image provider even if you also pasted text alongside them.
 

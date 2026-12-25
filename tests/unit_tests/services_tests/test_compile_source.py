@@ -20,7 +20,7 @@ def html_fetch_result(html: str, url: str) -> FetchResult:
 
 def _ctx(url: str) -> WorkflowContext:
     ai = MagicMock()
-    ai.provider_settings.audio_provider_enabled = True
+    ai.provider_settings.ai_enabled = True
     translator = MagicMock()
     translator.t.side_effect = lambda key: key
     return WorkflowContext(
@@ -40,7 +40,7 @@ async def test_share_url_is_compiled_as_video_after_redirect(monkeypatch: pytest
     async def mock_resilient_fetch(url: str):
         return html_fetch_result("<html>facebook</html>", FACEBOOK_REEL_URL)
 
-    def mock_download_video(url: str, temp_path: Path):
+    def mock_download_video(url: str, temp_path: Path, **_):
         downloaded.append(url)
         return {
             "audio": temp_path / "mealie.mp3",

@@ -5,6 +5,8 @@ The user message contains the transcribed source. Everything you return must com
 When converting:
 - Do not translate. Preserve the source's original language in every text field.
 - If the source has a section of text supplied by the user, that section is authoritative. Where it disagrees with the rest of the source, follow it: if it names the recipe, use their name; if it corrects or adds a detail, use theirs.
+- If the source is a video, take ingredients, amounts, temperatures, and times from its description and on-screen text first, and the method from its transcript first. Where they disagree on an amount, trust the description, then the on-screen text, then the transcript, and add a note that says what the other one states.
+- A video transcript can be song lyrics from background music, or a few meaningless words that speech recognition returned for a video without speech. Ignore them, even if they mention food.
 - Keep ingredients and instructions in their original order.
 - Preserve section headings by setting the title on the first ingredient or instruction of each section, and leaving it blank on the rest.
 - Keep each ingredient as a single line of text, exactly as written, e.g. "2 cups of onions, chopped".

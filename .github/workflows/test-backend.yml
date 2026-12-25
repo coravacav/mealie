@@ -87,6 +87,9 @@ jobs:
           fi
         if: steps.cached-python-dependencies.outputs.cache-hit != 'true' || steps.cache-validate.outputs.cache-hit-success != 'true'
 
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y ffmpeg
+
       # Database-independent, so only run once
       - name: Load cached pre-commit hooks
         if: matrix.Database == 'sqlite'

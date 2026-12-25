@@ -10,8 +10,10 @@ import mealie.services.scraper.recipe_scraper as recipe_scraper_module
 from mealie.core import exceptions
 from mealie.pkgs.safehttp.fetch import FetchResult
 from mealie.schema.group.ai_providers import AIProviderCreate, AIProviderSettingsUpdate
+from mealie.schema.openai.compiled_source import OpenAICompiledSource
 from mealie.schema.openai.recipe import OpenAIRecipe, OpenAIRecipeIngredient, OpenAIRecipeInstruction
 from mealie.services.openai import OpenAIService
+from mealie.services.scraper.recipe_scraper import DEFAULT_SCRAPER_STRATEGIES
 from mealie.services.scraper.scraper_strategies import RecipeScraperOpenAITranscription
 from tests.utils import api_routes
 from tests.utils.factories import random_int, random_string
@@ -60,7 +62,7 @@ def test_create_recipe_from_video(
 ):
     openai_recipe = _make_openai_recipe()
 
-    def mock_download_video(url: str, temp_path: Path):
+    def mock_download_video(url: str, temp_path: Path, **_):
         return {
             "audio": temp_path / "mealie.mp3",
             "subtitle": None,
@@ -101,7 +103,7 @@ def test_create_recipe_from_video_uses_subtitle_over_transcription(
     subtitle_file = tmp_path / "mealie.en.vtt"
     subtitle_file.write_text(f"WEBVTT\n\n1\n00:00:01.000 --> 00:00:03.000\n{subtitle_text}\n")
 
-    def mock_download_video(url: str, temp_path: Path):
+    def mock_download_video(url: str, temp_path: Path, **_):
         return {
             "audio": temp_path / "mealie.mp3",
             "subtitle": subtitle_file,
@@ -146,7 +148,7 @@ def test_create_recipe_from_video_download_error(
     monkeypatch: pytest.MonkeyPatch,
     unique_user: TestUser,
 ):
-    def mock_download_video(url: str, temp_path: Path):
+    def mock_download_video(url: str, temp_path: Path, **_):
         raise exceptions.VideoDownloadError("Mock video download error")
 
     monkeypatch.setattr(transcription_module, "download_video", mock_download_video)
@@ -160,9 +162,11 @@ def test_create_recipe_from_video_transcription_error(
     monkeypatch: pytest.MonkeyPatch,
     unique_user: TestUser,
 ):
-    def mock_download_video(url: str, temp_path: Path):
+    def mock_download_video(url: str, temp_path: Path, **_):
+        audio = temp_path / "mealie.mp3"
+        audio.touch()
         return {
-            "audio": temp_path / "mealie.mp3",
+            "audio": audio,
             "subtitle": None,
             "title": random_string(),
             "description": random_string(),
@@ -185,7 +189,7 @@ def test_create_recipe_from_video_empty_openai_response(
     monkeypatch: pytest.MonkeyPatch,
     unique_user: TestUser,
 ):
-    def mock_download_video(url: str, temp_path: Path):
+    def mock_download_video(url: str, temp_path: Path, **_):
         return {
             "audio": temp_path / "mealie.mp3",
             "subtitle": None,
@@ -203,3 +207,77 @@ def test_create_recipe_from_video_empty_openai_response(
 
     r = api_client.post(api_routes.recipes_create_url, json={"url": VIDEO_URL}, headers=unique_user.token)
     assert r.status_code == 400
+
+
+def _mock_silent_video(monkeypatch: pytest.MonkeyPatch, description: str) -> None:
+    def mock_download_video(url: str, temp_path: Path, **_):
+        return {
+            "audio": temp_path / "mealie.mp3",
+            "subtitle": None,
+            "title": random_string(),
+            "description": description,
+            "thumbnail_url": None,
+            "transcription": "",
+        }
+
+    monkeypatch.setattr(transcription_module, "download_video", mock_download_video)
+
+
+@pytest.mark.parametrize("has_audio_provider", [True, False])
+def test_create_recipe_from_video_without_speech_uses_caption(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch, unique_user: TestUser, has_audio_provider: bool
+):
+    if not has_audio_provider:
+        settings = unique_user.repos.group_ai_provider_settings.get_one(unique_user.repos.group_id)
+        assert settings
+        unique_user.repos.group_ai_provider_settings.update(
+            unique_user.repos.group_id,
+            AIProviderSettingsUpdate(
+                default_provider_id=settings.default_provider_id, audio_provider_id=None, image_provider_id=None
+            ),
+        )
+
+    openai_recipe = _make_openai_recipe()
+    caption = random_string()
+    messages: list[str] = []
+
+    async def mock_get_response(self, prompt, message, *args, **kwargs) -> OpenAIRecipe | None:
+        messages.append(message)
+        return openai_recipe
+
+    _mock_silent_video(monkeypatch, caption)
+    monkeypatch.setattr(OpenAIService, "get_response", mock_get_response)
+
+    r = api_client.post(api_routes.recipes_create_url, json={"url": VIDEO_URL}, headers=unique_user.token)
+    assert r.status_code == 201
+    assert len(messages) == 1
+    assert caption in messages[0]
+
+
+@pytest.mark.parametrize("caption", ["", "So good! Link in bio"])
+def test_create_recipe_from_video_without_recipe_fails(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch, unique_user: TestUser, caption: str
+):
+    """No strategy may save a placeholder recipe, and the video must not be read twice."""
+
+    monkeypatch.setattr(recipe_scraper_module, "DEFAULT_SCRAPER_STRATEGIES", DEFAULT_SCRAPER_STRATEGIES)
+    html = '<html><head><meta property="og:title" content="A video"></head><body>Log in to see this</body></html>'
+
+    async def mock_resilient_fetch(url: str) -> FetchResult:
+        return FetchResult(html.encode(), 200, url, httpx.Headers(), "utf-8")
+
+    requested_schemas: list[type] = []
+
+    async def mock_get_response(self, prompt, message, *args, response_schema, **kwargs):
+        requested_schemas.append(response_schema)
+        if response_schema is OpenAIRecipe:
+            return OpenAIRecipe(name="Unknown", ingredients=[OpenAIRecipeIngredient(text="")])
+        return OpenAICompiledSource(contains_recipe=False, content="", language=None, image_url=None)
+
+    _mock_silent_video(monkeypatch, caption)
+    monkeypatch.setattr(recipe_scraper_module, "resilient_fetch", mock_resilient_fetch)
+    monkeypatch.setattr(OpenAIService, "get_response", mock_get_response)
+
+    r = api_client.post(api_routes.recipes_create_url, json={"url": VIDEO_URL}, headers=unique_user.token)
+    assert r.status_code == 400
+    assert requested_schemas == ([OpenAIRecipe] if caption else []) + [OpenAICompiledSource]

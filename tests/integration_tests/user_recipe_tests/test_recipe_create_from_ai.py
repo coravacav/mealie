@@ -291,7 +291,7 @@ def test_create_from_video_url(
 ):
     ai = AIResponses(recipe=openai_recipe).install(monkeypatch)
 
-    def mock_download_video(url: str, temp_path: Path):
+    def mock_download_video(url: str, temp_path: Path, **_):
         return {
             "audio": temp_path / "mealie.mp3",
             "subtitle": None,
@@ -334,7 +334,7 @@ def test_create_from_facebook_share_url_follows_redirect_to_video(
     AIResponses(recipe=openai_recipe).install(monkeypatch)
     downloaded: list[str] = []
 
-    def mock_download_video(url: str, temp_path: Path):
+    def mock_download_video(url: str, temp_path: Path, **_):
         downloaded.append(url)
         return {
             "audio": temp_path / "mealie.mp3",
@@ -378,7 +378,7 @@ def test_create_from_video_url_keeps_accompanying_text(
         messages.append(message)
         return openai_recipe if response_schema is OpenAIRecipe else None
 
-    def mock_download_video(url: str, temp_path: Path):
+    def mock_download_video(url: str, temp_path: Path, **_):
         return {
             "audio": temp_path / "mealie.mp3",
             "subtitle": None,
@@ -438,7 +438,7 @@ def test_create_from_url_combines_the_page_with_pasted_content(
     assert recipe["orgURL"] == url
 
 
-def test_create_from_video_url_without_audio_provider_falls_back_to_fetching(
+def test_create_from_video_url_without_recipe_falls_back_to_fetching(
     api_client: TestClient,
     unique_user: TestUser,
     monkeypatch: pytest.MonkeyPatch,
@@ -455,19 +455,34 @@ def test_create_from_video_url_without_audio_provider_falls_back_to_fetching(
         ),
     )
 
-    AIResponses(recipe=openai_recipe).install(monkeypatch)
+    ai = AIResponses(recipe=openai_recipe).install(monkeypatch)
+    ai.compiled = OpenAICompiledSource(contains_recipe=False, content="", language=None, image_url=None)
+    caption = random_string()
+
+    def mock_download_video(url: str, temp_path: Path, **_):
+        return {
+            "audio": temp_path / "mealie.mp3",
+            "subtitle": None,
+            "title": random_string(),
+            "description": caption,
+            "thumbnail_url": None,
+            "transcription": "",
+        }
 
     fetched: list[str] = []
 
     async def mock_resilient_fetch(url: str):
         fetched.append(url)
+        ai.compiled = OpenAICompiledSource(contains_recipe=True, content=random_string(), language=None, image_url=None)
         return html_fetch_result(f"<html><body>{random_string()}</body></html>", url)
 
+    monkeypatch.setattr(transcription_module, "download_video", mock_download_video)
     monkeypatch.setattr(compile_source_module, "resilient_fetch", mock_resilient_fetch)
 
     r = post_ai(api_client, unique_user, {"url": VIDEO_URL})
     assert r.status_code == 201
     assert fetched == [VIDEO_URL]
+    assert caption in ai.messages[0]
 
 
 def test_organizers_are_skipped_when_there_is_nothing_to_do(

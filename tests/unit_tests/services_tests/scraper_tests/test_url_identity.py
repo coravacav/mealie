@@ -52,7 +52,7 @@ def test_transcription_classifies_the_landing_url(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(transcription, "is_video_url", lambda url: classified.append(url) or True)
 
     repos = MagicMock()
-    repos.group_ai_provider_settings.get_one.return_value = MagicMock(audio_provider_enabled=True)
+    repos.group_ai_provider_settings.get_one.return_value = MagicMock(ai_enabled=True)
 
     strategy = RecipeScraperOpenAITranscription(
         SHARE_URL,
@@ -84,7 +84,7 @@ def test_openai_strategy_passes_resolved_url_into_workflow():
 async def test_transcription_downloads_landing_url_and_keeps_org_url(monkeypatch: pytest.MonkeyPatch):
     downloaded: list[str] = []
 
-    def mock_download_video(url: str, temp_path: Path):
+    def mock_download_video(url: str, temp_path: Path, **_):
         downloaded.append(url)
         return {
             "audio": temp_path / "mealie.mp3",

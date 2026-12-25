@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
@@ -11,7 +10,6 @@ if TYPE_CHECKING:
     from recipe_scrapers import SchemaScraperFactory
 
 from mealie.core import exceptions
-from mealie.core.dependencies.dependencies import get_temporary_path
 from mealie.core.root_logger import get_logger
 from mealie.lang.providers import Translator
 from mealie.repos.repository_factory import AllRepositories
@@ -26,6 +24,9 @@ from mealie.services.recipe.import_workflow import (
     WorkflowInput,
     WorkflowOptions,
 )
+from mealie.services.recipe.import_workflow.compilers import DEFAULT_SOURCE_COMPILERS, TranscriptionCompiler
+from mealie.services.recipe.import_workflow.steps import CompileSourceStep
+from mealie.services.recipe.import_workflow.workflow import DEFAULT_WORKFLOW_STEPS
 from mealie.services.scraper.scraped_extras import ScrapedExtras
 
 from . import cleaner
@@ -141,6 +142,16 @@ class ABCScraperStrategy(ABC):
     def resource_url(self) -> str:
         """Landing URL after redirects, or the URL the user supplied if we have not fetched."""
         return self.resolved_url or self.url
+
+    @property
+    def is_ai_enabled(self) -> bool:
+        group_id = self.repos.scoped_group_id
+        settings = self.repos.group_ai_provider_settings.get_one(group_id) if group_id else None
+        return bool(settings and settings.ai_enabled)
+
+    @property
+    def is_ai_readable_video(self) -> bool:
+        return self.is_ai_enabled and transcription.is_video_url(self.resource_url)
 
     @abstractmethod
     def can_scrape(self) -> bool: ...
@@ -386,9 +397,7 @@ class RecipeScraperOpenAI(ABCScraperStrategy):
     uses_ai = True
 
     def can_scrape(self) -> bool:
-        group_id = self.repos.scoped_group_id
-        settings = self.repos.group_ai_provider_settings.get_one(group_id) if group_id else None
-        return bool(settings and settings.ai_enabled and (self.url or self.raw_html))
+        return self.is_ai_enabled and bool(self.url or self.raw_html)
 
     async def get_html(self, url: str) -> str:
         # required by the base class, but unused: the workflow fetches the page itself
@@ -414,7 +423,11 @@ class RecipeScraperOpenAI(ABCScraperStrategy):
 
     async def parse(self, on_progress: Callable[[str], Awaitable[None]] | None = None):
         ctx = self.build_context(on_progress)
-        result = await RecipeImportWorkflow().run(ctx)
+
+        # RecipeScraperOpenAITranscription already tried to read the video, so read only the page
+        compilers = [compiler for compiler in DEFAULT_SOURCE_COMPILERS if compiler is not TranscriptionCompiler]
+        steps = [CompileSourceStep(compilers), *DEFAULT_WORKFLOW_STEPS[1:]]
+        result = await RecipeImportWorkflow(steps).run(ctx)
 
         extras = ScrapedExtras()
         if ctx.organizer_names:
@@ -429,17 +442,7 @@ class RecipeScraperOpenAITranscription(ABCScraperStrategy):
     uses_ai = True
 
     def can_scrape(self) -> bool:
-        if not self.url:
-            return False
-
-        group_id = self.repos.scoped_group_id
-
-        settings = self.repos.group_ai_provider_settings.get_one(group_id) if group_id else None
-        if not (settings and settings.audio_provider_enabled):
-            return False
-
-        # Check if we can actually download something to transcribe
-        return transcription.is_video_url(self.resource_url)
+        return bool(self.url) and self.is_ai_readable_video
 
     async def get_html(self, url: str) -> str:
         return self.raw_html or ""  # we don't use HTML with this scraper since we use ytdlp
@@ -450,38 +453,22 @@ class RecipeScraperOpenAITranscription(ABCScraperStrategy):
     ) -> tuple[RecipeDraft, ScrapedExtras] | tuple[None, None]:
         openai_service = OpenAIService(self.repos)
 
-        with get_temporary_path() as temp_path:
+        async def report_progress(key: str) -> None:
             if on_progress:
-                await on_progress(self.translator.t("recipe.create-progress.downloading-video"))
+                await on_progress(self.translator.t(key))
 
-            video_data = await asyncio.to_thread(transcription.download_video, self.resource_url, temp_path)
-
-            async def report_transcribing() -> None:
-                if on_progress:
-                    await on_progress(self.translator.t("recipe.create-progress.transcribing-audio-with-ai"))
-
-            video_data["transcription"] = await transcription.resolve_transcription(
-                video_data, openai_service, before_transcribe=report_transcribing
-            )
-
-        if not video_data["transcription"]:
-            self.logger.error("Could not extract a transcript (no data)")
+        await report_progress("recipe.create-progress.downloading-video")
+        video = await transcription.read_video(self.resource_url, openai_service, report_progress)
+        if not video:
             return None, None
 
-        self.logger.debug(f"Transcription: {video_data['transcription'][:200]}...")
+        self.logger.debug(f"Video content: {video.text[:200]}...")
         prompt = openai_service.get_prompt("recipes.parse-recipe-video")
 
-        message_parts = [
-            f"Title: {video_data['title']}",
-            f"Description: {video_data['description']}",
-            f"Transcription: {video_data['transcription']}",
-        ]
-
-        if on_progress:
-            await on_progress(self.translator.t("recipe.create-progress.creating-recipe-from-transcript-with-ai"))
+        await report_progress("recipe.create-progress.creating-recipe-from-transcript-with-ai")
 
         try:
-            response = await openai_service.get_response(prompt, "\n".join(message_parts), response_schema=OpenAIRecipe)
+            response = await openai_service.get_response(prompt, video.text, response_schema=OpenAIRecipe)
         except exceptions.RateLimitError:
             raise
         except Exception as e:
@@ -509,11 +496,15 @@ class RecipeScraperOpenAITranscription(ABCScraperStrategy):
                 if instruction.text
             ],
             notes=[RecipeNote(title=note.title or "", text=note.text) for note in response.notes if note.text],
-            image=video_data["thumbnail_url"] or None,
+            image=video.thumbnail_url,
             org_url=self.url,
         )
 
-        self.logger.info(f"Successfully extracted recipe from video: {video_data['title']}")
+        if not (recipe.recipe_ingredient or recipe.recipe_instructions):
+            self.logger.error(f"No recipe was found in the video: {video.title}")
+            return None, None
+
+        self.logger.info(f"Successfully extracted recipe from video: {video.title}")
         return recipe, ScrapedExtras()
 
 
@@ -521,7 +512,8 @@ class RecipeScraperOpenGraph(ABCScraperStrategy):
     is_fallback = True
 
     def can_scrape(self) -> bool:
-        return bool(self.url or self.raw_html)
+        # AI found no recipe in the video, and this strategy would save one without ingredients or steps
+        return bool(self.url or self.raw_html) and not self.is_ai_readable_video
 
     async def get_html(self, url: str) -> str:
         return self.raw_html or await safe_scrape_html(url)

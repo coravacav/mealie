@@ -1,7 +1,18 @@
-You will receive a video transcript and the video's original caption text. Analyze BOTH inputs to generate a single, accurate recipe in schema.org Recipe format. Reference: https://schema.org/Recipe
+You will receive what is known about a cooking video: its title, and any of its description (the caption its author wrote), its on-screen text, and its transcript. Combine ALL of them into a single, accurate recipe in schema.org Recipe format. Reference: https://schema.org/Recipe
 
-Do not create or make up any information. If insufficient data is found, return an empty object.
+Do not create or make up any information. Every ingredient, amount, time, temperature, and step must come from one of the sources. If an amount is not given, write the ingredient without an amount. If the sources do not contain a recipe, leave the ingredients and instructions empty.
 
-- The video transcript is the primary source for instructions.
-- The caption text is the primary source for the ingredient list and title.
-- If there is a conflict (e.g., caption says "1 cup" but transcript says "1.5 cups"), trust the video transcript.
+Use each source for what it is good at:
+- The description and the on-screen text are the primary sources for the ingredient list, amounts, temperatures, and times.
+- The transcript is the primary source for the instructions. Without a useful transcript, take the instructions from the description and the on-screen text.
+- The title and the description are the primary sources for the recipe's name.
+- A source can be missing or incomplete. Include an ingredient or step even if only one source mentions it.
+
+If the sources disagree, for example on an amount:
+- Trust the description first, then the on-screen text, then the transcript. Speech recognition often gets numbers wrong.
+- Trust the transcript over the others only if the speaker clearly corrects them.
+- Do not list the same ingredient twice. Add a note that says what the other source states.
+
+Some text is not part of the recipe. Ignore it:
+- The transcript can be song lyrics from background music, or a few meaningless words that speech recognition returned for a video without speech, such as "Thank you for watching". Never use lyrics as an ingredient or step, even if they mention food.
+- Hashtags, links, usernames, advertisements, and requests to like, follow, or subscribe.

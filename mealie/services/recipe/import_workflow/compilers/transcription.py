@@ -1,16 +1,17 @@
-import asyncio
-
-from mealie.core.dependencies.dependencies import get_temporary_path
 from mealie.schema.openai.compiled_source import OpenAICompiledSource
 from mealie.services.openai import transcription
 
-from .base import SourceCompiler, SourceType
+from .base import COMPILE_SOURCE_PROMPT, SourceCompiler, SourceType
 
 
 class TranscriptionCompiler(SourceCompiler):
     """
-    Compiles a video into its transcript. The audio provider does the transcribing, but the
-    transcript itself is already a faithful record of the source, so no further AI call is made.
+    Compiles a video into its description, on-screen text, and transcript. The image and audio
+    providers do the reading, if they are configured.
+
+    What they return is already a faithful record of the source, so no further AI call is made for
+    a video with a transcript. Without one, the video may well hold no recipe, so the default
+    provider is asked. If there is none, the page that the video is on is read instead.
     """
 
     source_type = SourceType.URL
@@ -25,36 +26,26 @@ class TranscriptionCompiler(SourceCompiler):
             return False
 
         settings = self.ctx.ai.provider_settings
-        if not (settings and settings.audio_provider_enabled):
+        if not (settings and settings.ai_enabled):
             return False
 
         return transcription.is_video_url(url)
 
     async def compile(self) -> OpenAICompiledSource | None:
-        url = self._url() or ""
-
-        with get_temporary_path() as temp_path:
-            video_data = await asyncio.to_thread(transcription.download_video, url, temp_path)
-
-            async def report_transcribing() -> None:
-                await self.ctx.report_progress("recipe.create-progress.transcribing-audio-with-ai")
-
-            transcript = await transcription.resolve_transcription(
-                video_data, self.ctx.ai, before_transcribe=report_transcribing
-            )
-
-        if not transcript:
-            self.logger.error("Could not extract a transcript (no data)")
+        video = await transcription.read_video(self._url() or "", self.ctx.ai, self.ctx.report_progress)
+        if not video:
             return None
 
-        content_parts = [f"# {video_data['title']}"] if video_data["title"] else []
-        if video_data["description"]:
-            content_parts.append(f"## Video description\n\n{video_data['description']}")
-        content_parts.append(f"## Video transcript\n\n{transcript}")
+        if not video.has_transcript:
+            check = await self.ctx.ai.get_response(
+                self.ctx.ai.get_prompt(COMPILE_SOURCE_PROMPT), video.text, response_schema=OpenAICompiledSource
+            )
+            if not (check and check.contains_recipe):
+                return None
 
         return OpenAICompiledSource(
             contains_recipe=True,
-            content="\n\n".join(content_parts),
+            content=video.text,
             language=None,
-            image_url=video_data["thumbnail_url"],
+            image_url=video.thumbnail_url,
         )
